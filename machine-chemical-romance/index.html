@@ -46,48 +46,29 @@
       border-bottom: none;
       border-radius: 18px 18px 0 0;
       box-shadow: 0 -4px 0 rgba(36, 34, 31, 0.25);
-      padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+      padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
       z-index: 6;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
     }
     .synth[hidden] { display: none; }
-    .synth-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 1.3rem;
-    }
     .synth-close {
       font: inherit;
       font-size: 1.1rem;
-      width: 40px;
-      height: 40px;
+      flex: 0 0 40px;
+      height: 38px;
       border: 2px solid var(--ink);
       border-radius: var(--wobbly-2);
       background: #fff;
       cursor: pointer;
     }
     .synth-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .synth-label { font-size: 0.95rem; color: var(--pencil); min-width: 2.6em; }
-    .chip {
-      font: inherit;
-      font-size: 1rem;
-      flex: 1;
-      min-height: 40px;
-      border: 2px solid var(--ink);
-      border-radius: var(--wobbly);
-      background: #fff;
-      cursor: pointer;
-      padding: 2px 4px;
-    }
-    .chip.on { outline: 3px solid var(--ink); outline-offset: 1px; }
     .slots {
       flex: 1;
       display: flex;
       gap: 4px;
-      min-height: 44px;
+      min-height: 40px;
       align-items: center;
       padding: 2px 6px;
       border: 2px dashed var(--pencil);
@@ -100,7 +81,7 @@
     .key {
       font: inherit;
       flex: 1;
-      min-height: 50px;
+      min-height: 46px;
       border: 2px solid var(--ink);
       border-radius: var(--wobbly-2);
       background: #fff;
@@ -113,43 +94,26 @@
     }
     .key:active { transform: translate(1px, 2px); box-shadow: 1px 1px 0 rgba(36, 34, 31, 0.7); }
     .key svg { width: 30px; height: 30px; }
-    .key.clear { flex: 0 0 64px; font-size: 1rem; }
-    .make { flex: 1; font-size: 1.2rem; min-height: 48px; }
-    .queue { display: flex; gap: 6px; }
-    .job {
-      flex: 1;
-      min-height: 64px;
-      border: 2px solid var(--ink);
-      border-radius: 8px;
-      padding: 3px 4px;
-      font-size: 0.85rem;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: space-between;
-      gap: 2px;
-      background: #faf8f2;
-      position: relative;
-      overflow: hidden;
-    }
-    .job.empty { border-style: dashed; color: #aaa; justify-content: center; }
-    .job .sym { display: flex; gap: 1px; }
-    .job .sym svg { width: 15px; height: 15px; }
-    .job .bar { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--yellow); }
-    .job.ready { background: #fff3c4; cursor: pointer; }
-    .job.ready.full { cursor: default; opacity: 0.75; }
+    .key.undo { flex: 0 0 56px; min-height: 40px; }
+    .key.undo svg { width: 26px; height: 26px; }
+    .key.undo:disabled { opacity: 0.4; cursor: default; }
+    .make { flex: 1; font-size: 1.2rem; min-height: 44px; }
+
+    /* How-to strip on the start card. */
+    .howto { display: flex; gap: 6px; margin: 4px 0 6px; align-items: flex-start; }
+    .howto .step { flex: 1; min-width: 0; text-align: center; font-size: 0.85rem; line-height: 1.15; }
+    .howto svg { width: 100%; height: auto; max-height: 76px; display: block; margin: 0 auto 2px; }
+    .howto .n { display: inline-block; width: 1.35em; height: 1.35em; line-height: 1.3em; border: 2px solid var(--ink); border-radius: 50%; font-size: 0.8rem; margin-right: 2px; background: var(--yellow); }
+    .howto .arrow { flex: 0 0 auto; align-self: center; margin-top: -24px; font-size: 1.1rem; color: var(--pencil); }
   </style>
 </head>
 <body>
   <main class="game-shell" id="shell">
     <canvas id="view" aria-label="Refinery floor"></canvas>
     <section class="synth" id="synth" aria-label="Synthesizer" hidden>
-      <div class="synth-head"><span>Synthesizer</span><button class="synth-close" id="synth-close" type="button" aria-label="Close synthesizer">✕</button></div>
-      <div class="synth-row"><span class="synth-label">For</span><div class="synth-row" id="targets" style="flex:1"></div></div>
-      <div class="synth-row"><span class="synth-label">Mix</span><div class="slots" id="slots"></div><button class="key clear" id="clear" type="button">Clear</button></div>
+      <div class="synth-row"><div class="slots" id="slots"></div><button class="key undo" id="undo" type="button" aria-label="Undo last symbol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d="M9 5 H20 V19 H9 L3 12 Z"/><path d="M12 9.5 L16 14.5 M16 9.5 L12 14.5"/></svg></button><button class="synth-close" id="synth-close" type="button" aria-label="Close synthesizer">✕</button></div>
       <div class="synth-row" id="keys"></div>
       <div class="synth-row"><button class="paper-btn primary make" id="make" type="button">Synthesize</button></div>
-      <div class="queue" id="queue"></div>
     </section>
     <div class="overlay" id="overlay" hidden></div>
   </main>

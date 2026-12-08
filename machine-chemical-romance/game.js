@@ -35,6 +35,7 @@ const SYMBOLS = ['circle', 'triangle', 'square', 'diamond', 'star'];
 const SYNTH_SLOTS = 2; // orders queued, brewing or waiting on the rack
 const BREW_TIME = 2.5; // seconds to brew any formula, however long
 const MAX_SYMBOLS = 8; // the longest formula a machine asks for
+const GUIDE_PLAYS = 3; // guide arrows show for your first few plays
 
 // Player.
 const WALK_SPEED = 300; // units/s
@@ -79,9 +80,28 @@ const hudStars = hud.querySelector('.hud-stars');
 
 let view = { scale: 1, ox: 0, oy: 0, cw: 0, ch: 0, dpr: 1 };
 
+// The floor always sits above the space the synthesizer panel opens into,
+// so nothing moves when it opens and nothing ever hides behind it.
+let panelH = 0;
+let panelW = 0;
+
+function measurePanel(w) {
+  if (!synthEl.hidden) {
+    panelH = synthEl.offsetHeight;
+  } else if (!panelH || w !== panelW) {
+    synthEl.style.visibility = 'hidden';
+    synthEl.hidden = false;
+    panelH = synthEl.offsetHeight;
+    synthEl.hidden = true;
+    synthEl.style.visibility = '';
+  }
+  panelW = w;
+  return panelH;
+}
+
 function layout() {
   const { w, h, dpr } = fitCanvas(canvas);
-  const availH = Math.max(200, h - TOP_PAD - BOTTOM_PAD);
+  const availH = Math.max(160, h - TOP_PAD - BOTTOM_PAD - measurePanel(w));
   const scale = Math.min((w - 12) / W, availH / H);
   view = { scale, ox: (w - W * scale) / 2, oy: TOP_PAD + (availH - H * scale) / 2, cw: w, ch: h, dpr };
 }
@@ -110,6 +130,8 @@ function newState() {
     jobs: [], // synthesizer: { formula, machine, t, total, ready }
     player: { x: PLAYER_START.x, y: PLAYER_START.y, tx: null, ty: null, path: [], carry: null, face: 1, walkT: 0 },
     at: null, // station the player is standing at
+    lastSeen: null, // machine whose formula you read most recently
+    guide: false, // guide arrows (first few plays)
     input: { tx: null, ty: null, synth: null, take: null }, // set by the bot in the sim
     particles: [],
     texts: [],
@@ -179,7 +201,27 @@ function updateMachines(dt) {
 
 // ---- Synthesizer -------------------------------------------------------------
 
-function synthesize(formula, machine) {
+// There's no machine to pick: a flask is for whichever machine's request
+// its formula matches. A mistyped formula goes to the machine whose formula
+// it's closest to (and is a wrong delivery there), so mistakes still cost.
+function matchMachine(formula) {
+  const s = state;
+  if (!formula.length) return null;
+  const covered = (i) => s.jobs.some((j) => j.machine === i) || s.player.carry?.machine === i;
+  const exact = s.machines.filter((m) => m.req && sameFormula(formula, m.req.formula));
+  if (exact.length) return (exact.find((m) => !covered(m.i)) ?? exact[0]).i;
+  const seen = s.machines.filter((m) => m.req?.seen);
+  if (!seen.length) return null;
+  const score = (m) => {
+    const f = m.req.formula;
+    let n = -Math.abs(f.length - formula.length);
+    for (let i = 0; i < Math.min(f.length, formula.length); i++) if (f[i] === formula[i]) n++;
+    return n * 100 - (covered(m.i) ? 50 : 0) + (m.i === s.lastSeen ? 10 : 0) - m.req.time / 100;
+  };
+  return seen.sort((a, b) => score(b) - score(a))[0].i;
+}
+
+function synthesize(formula, machine = matchMachine(formula)) {
   if (state.at !== 'synth' || state.jobs.length >= SYNTH_SLOTS || !formula.length || machine == null) return false;
   state.jobs.push({ formula: [...formula], machine, t: 0, total: BREW_TIME, ready: false });
   play(() => sfx('brew'));
@@ -260,6 +302,7 @@ function dump() {
 // Collecting a formula: just walk up to a machine with a new request.
 function visit(i) {
   const m = state.machines[i];
+  if (m.req) state.lastSeen = i;
   if (m.req && !m.req.seen) {
     m.req.seen = true;
     state.stats.collected++;
@@ -453,9 +496,7 @@ function updatePlayer(dt) {
   const k = keyMove();
   let vx = 0;
   let vy = 0;
-  if (synthOpen) {
-    // No walking while the synthesizer menu is open.
-  } else if (!silent && (k.x || k.y)) {
+  if (!silent && (k.x || k.y)) {
     vx = k.x;
     vy = k.y;
     p.tx = null;
@@ -561,8 +602,8 @@ function toWorld(e) {
 }
 
 function walkTo(p) {
-  // The worker stays put while the synthesizer menu is open.
-  if (state.phase !== 'playing' || synthOpen) return;
+  // Walking away from the synthesizer closes its menu (what you typed stays).
+  if (state.phase !== 'playing') return;
   setWalkTarget(p.x, p.y);
 }
 
@@ -593,16 +634,14 @@ const keys = new Set();
 addEventListener('keydown', (e) => {
   if (state.phase !== 'playing') return;
   const k = e.key.toLowerCase();
-  if (!synthOpen) {
-    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
-    if ((k === ' ' || k === 'e') && !e.repeat && state.at === 'synth') openSynth();
-    keys.add(k);
-    return;
-  }
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
   // Formulas are entered by tapping/clicking only, the same on desktop and
-  // mobile. Esc still closes the menu.
-  if (k === 'escape') document.getElementById('synth-close').click();
-  else if (k.startsWith('arrow')) e.preventDefault(); // no walking while the menu is open
+  // mobile. Walking works with the menu open (and walking away closes it).
+  if (synthOpen) {
+    if (k === 'escape') closeSynth();
+    if (k === ' ' || k === 'e') return;
+  } else if ((k === ' ' || k === 'e') && !e.repeat && state.at === 'synth') openSynth();
+  keys.add(k);
 });
 addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', () => {
@@ -656,27 +695,11 @@ const SYMBOL_FILL = { circle: '#f6c3b9', triangle: '#c2e8cc', square: '#c3d8f3',
 let synthOpen = false;
 let closeAfterMake = false; // a flask landed in your hands mid-formula: close once you synthesize
 let entry = [];
-let target = null;
-const targetsEl = document.getElementById('targets');
+let target = null; // the machine the formula typed so far is for
 const slotsEl = document.getElementById('slots');
 const keysEl = document.getElementById('keys');
 const makeBtn = document.getElementById('make');
-const queueEl = document.getElementById('queue');
 
-MACHINES.forEach((m, i) => {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'chip';
-  b.textContent = m.name;
-  b.style.background = m.light;
-  b.style.borderColor = m.color;
-  b.addEventListener('click', () => {
-    target = i;
-    audio.sfx('move');
-    renderSynth();
-  });
-  targetsEl.appendChild(b);
-});
 SYMBOLS.forEach((s, i) => {
   const b = document.createElement('button');
   b.type = 'button';
@@ -686,16 +709,9 @@ SYMBOLS.forEach((s, i) => {
   b.addEventListener('click', () => addSymbol(s));
   keysEl.appendChild(b);
 });
-document.getElementById('clear').addEventListener('click', clearSymbols);
-document.getElementById('synth-close').addEventListener('click', () => {
-  closeSynth();
-  // Step straight away from it so it doesn't pop back open.
-  const p = state.player;
-  const cx = SYNTH_BOX.x + SYNTH_BOX.w / 2;
-  const cy = SYNTH_BOX.y + SYNTH_BOX.h / 2;
-  const d = Math.hypot(p.x - cx, p.y - cy) || 1;
-  setWalkTarget(p.x + ((p.x - cx) / d) * 40, p.y + ((p.y - cy) / d) * 40);
-});
+const undoBtn = document.getElementById('undo');
+undoBtn.addEventListener('click', undoSymbol);
+document.getElementById('synth-close').addEventListener('click', closeSynth);
 makeBtn.addEventListener('click', make);
 
 function addSymbol(s) {
@@ -705,14 +721,27 @@ function addSymbol(s) {
   renderSynth();
 }
 
-function clearSymbols() {
-  entry = [];
+function undoSymbol() {
+  if (!entry.length) return;
+  entry.pop();
   audio.sfx('move');
   renderSynth();
 }
 
+// A machine whose formula you've read that has nothing brewing or in your
+// hands yet (the guide arrow sends you to the synthesizer for it), preferring
+// the one you read last, then the most urgent.
+function suggestTarget() {
+  const s = state;
+  const covered = (i) => s.jobs.some((j) => j.machine === i) || s.player.carry?.machine === i;
+  const open = s.machines.filter((m) => m.req?.seen && !covered(m.i));
+  if (!open.length) return null;
+  const last = open.find((m) => m.i === s.lastSeen);
+  return (last ?? open.sort((a, b) => a.req.time - b.req.time)[0]).i;
+}
+
 function make() {
-  if (synthesize(entry, target)) {
+  if (synthesize(entry)) {
     entry = [];
     if (closeAfterMake) closeSynth();
     else renderSynth();
@@ -723,7 +752,6 @@ function openSynth() {
   if (synthOpen || state.phase !== 'playing') return;
   synthOpen = true;
   synthEl.hidden = false;
-  keys.clear();
   state.player.tx = null; // stop where you are
   state.player.path = [];
   renderSynth();
@@ -739,63 +767,28 @@ function closeSynth() {
   synthEl.hidden = true;
 }
 
-let queueKey = '';
+let synthKey = '';
 function renderSynth() {
   if (!synthOpen) return;
-  [...targetsEl.children].forEach((b, i) => b.classList.toggle('on', i === target));
+  target = matchMachine(entry);
   slotsEl.innerHTML = '';
   if (!entry.length) {
     const h = document.createElement('span');
     h.className = 'hint';
-    h.textContent = 'Tap symbols to copy a formula';
+    h.textContent = state.machines.some((m) => m.req?.seen) ? 'Tap the symbols of a formula' : 'Read a formula at a machine first';
     slotsEl.appendChild(h);
   } else entry.forEach((s) => slotsEl.appendChild(symbolSvg(s, SYMBOL_FILL[s])));
+  undoBtn.disabled = !entry.length;
   const full = state.jobs.length >= SYNTH_SLOTS;
   makeBtn.disabled = full || !entry.length || target == null;
-  makeBtn.textContent = full ? 'Synthesizer full' : target == null ? 'Pick a machine' : `Synthesize for ${MACHINES[target].name}`;
-  queueKey = '';
-  renderQueue();
+  makeBtn.textContent = full ? 'Synthesizer full' : target == null ? 'Synthesize' : `Synthesize for ${MACHINES[target].name}`;
+  synthKey = synthStateKey();
 }
 
-// The queue changes every frame while brewing, so redraw it cheaply.
-function renderQueue() {
-  if (!synthOpen) return;
-  const carrying = !!state.player.carry;
-  const key = state.jobs.map((j) => `${j.machine}${j.formula.join('')}${j.ready}${Math.floor((j.t / j.total) * 20)}`).join('|') + carrying;
-  if (key === queueKey) return;
-  queueKey = key;
-  queueEl.innerHTML = '';
-  for (let i = 0; i < SYNTH_SLOTS; i++) {
-    const j = state.jobs[i];
-    const el = document.createElement('div');
-    el.className = 'job';
-    if (!j) {
-      el.classList.add('empty');
-      el.textContent = 'empty';
-    } else {
-      const m = MACHINES[j.machine];
-      el.style.borderColor = m.color;
-      const name = document.createElement('span');
-      name.textContent = j.ready ? 'Ready (hands full)' : j === state.jobs.find((o) => !o.ready) ? 'Brewing…' : 'Queued';
-      const sym = document.createElement('span');
-      sym.className = 'sym';
-      j.formula.forEach((s) => sym.appendChild(symbolSvg(s, SYMBOL_FILL[s])));
-      const tag = document.createElement('span');
-      tag.textContent = m.name;
-      tag.style.color = m.color;
-      el.append(tag, sym, name);
-      if (j.ready) {
-        el.classList.add('ready');
-        if (carrying) el.classList.add('full');
-      } else {
-        const bar = document.createElement('div');
-        bar.className = 'bar';
-        bar.style.width = `${Math.round((j.t / j.total) * 100)}%`;
-        el.appendChild(bar);
-      }
-    }
-    queueEl.appendChild(el);
-  }
+// The Synthesize button depends on how full the synthesizer is.
+const synthStateKey = () => `${state.jobs.length}|${state.machines.map((m) => (m.req ? `${m.req.seen}${m.req.formula.join('')}` : '-')).join('|')}`;
+function refreshSynth() {
+  if (synthOpen && synthStateKey() !== synthKey) renderSynth();
 }
 
 // ---- Sound ---------------------------------------------------------------------
@@ -890,6 +883,8 @@ function render() {
   drawBin();
   drawPlayer();
   for (const m of state.machines) drawRequest(m);
+  drawTargetHighlight();
+  drawGuide();
   drawParticles();
   drawTexts();
   if (state.phase === 'countdown' || (state.phase === 'playing' && state.goT < 0.6)) {
@@ -897,7 +892,7 @@ function render() {
     drawCountdown(cw, ch);
   }
   updateHud();
-  renderQueue();
+  refreshSynth();
 }
 
 function drawFloor() {
@@ -1134,6 +1129,70 @@ function drawRequest(m) {
   ctx.font = `10px ${HAND_FONT}`;
   ctx.textAlign = 'center';
   ctx.fillText(`${Math.ceil(r.time)}s`, m.x, ty + 16);
+  textAlignReset();
+}
+
+// While you mix, the machine you're mixing for is outlined in its colour.
+function drawTargetHighlight() {
+  if (!synthOpen || target == null) return;
+  const m = state.machines[target];
+  const b = machineBox(m);
+  ctx.save();
+  ctx.strokeStyle = m.color;
+  ctx.lineWidth = 5;
+  ctx.globalAlpha = 0.65 + 0.35 * Math.sin(state.t * 6);
+  ctx.strokeRect(b.x + 3, b.y + 3, b.w - 6, b.h - 6);
+  ctx.restore();
+}
+
+// Guide arrows for your first few plays: one bouncing arrow showing where to
+// go next.
+function guideStep() {
+  const s = state;
+  const p = s.player;
+  if (p.carry) {
+    const m = s.machines[p.carry.machine];
+    return m.req ? { at: m.i, x: m.x, y: MACHINE_Y - MACHINE_H / 2 - 4, label: 'deliver', color: m.color } : { at: 'bin', x: BIN_BOX.x + BIN_BOX.w / 2, y: BIN_BOX.y - 14, label: 'dump', color: INK.marker };
+  }
+  const synth = { at: 'synth', x: SYNTH_BOX.x + SYNTH_BOX.w / 2, y: SYNTH_BOX.y - 6, label: 'mix it here', color: '#7a5bb5' };
+  if (s.jobs.some((j) => j.ready)) return { ...synth, label: 'pick it up' };
+  if (suggestTarget() != null && s.jobs.length < SYNTH_SLOTS) return synth;
+  const unseen = s.machines.filter((m) => m.req && !m.req.seen).sort((a, b) => a.req.time - b.req.time)[0];
+  if (unseen) return { at: unseen.i, x: unseen.x, y: MACHINE_Y - MACHINE_H / 2 - 4, label: 'read formula', color: unseen.color };
+  return null;
+}
+
+function drawGuide() {
+  if (!state.guide || state.phase !== 'playing') return;
+  const g = guideStep();
+  if (!g || g.at === state.at) return;
+  const bob = Math.abs(Math.sin(state.t * 5)) * 6;
+  const y = g.y - bob;
+  ctx.save();
+  ctx.fillStyle = g.color;
+  ctx.strokeStyle = INK.marker;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(g.x, y);
+  ctx.lineTo(g.x - 11, y - 12);
+  ctx.lineTo(g.x - 5, y - 12);
+  ctx.lineTo(g.x - 5, y - 24);
+  ctx.lineTo(g.x + 5, y - 24);
+  ctx.lineTo(g.x + 5, y - 12);
+  ctx.lineTo(g.x + 11, y - 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = `bold 12px ${HAND_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = '#fff';
+  const lx = clamp(g.x, 36, W - 36);
+  ctx.strokeText(g.label, lx, y - 27);
+  ctx.fillStyle = INK.marker;
+  ctx.fillText(g.label, lx, y - 27);
+  ctx.restore();
   textAlignReset();
 }
 
@@ -1382,6 +1441,26 @@ function updateHud() {
 
 // ---- Flow ------------------------------------------------------------------------
 
+// Three little doodles for the start card: read, mix, deliver.
+function howToSteps() {
+  const sym = (name, x, y, r) => `<path transform="translate(${x} ${y})" d="${symbolPath(name, r)}" fill="${SYMBOL_FILL[name]}" stroke="#24221f" stroke-width="1.6" stroke-linejoin="round"/>`;
+  const formula = ['triangle', 'circle', 'star'];
+  const machine = (x, y) => `<rect x="${x}" y="${y}" width="56" height="30" fill="${MACHINES[0].light}" stroke="#24221f" stroke-width="2"/><circle cx="${x + 18}" cy="${y + 15}" r="7" fill="none" stroke="${MACHINES[0].color}" stroke-width="2"/><circle cx="${x + 38}" cy="${y + 15}" r="7" fill="none" stroke="${MACHINES[0].color}" stroke-width="2"/>`;
+  const bubble = (x, y) => `<rect x="${x}" y="${y}" width="58" height="20" fill="#fff" stroke="#24221f" stroke-width="1.6"/>${formula.map((f, i) => sym(f, x + 11 + i * 18, y + 10, 6)).join('')}`;
+  const worker = (x, y) => `<rect x="${x - 5}" y="${y}" width="10" height="11" fill="#7fa7d9" stroke="#24221f" stroke-width="1.4"/><circle cx="${x}" cy="${y - 4}" r="4.5" fill="#f3d2b3" stroke="#24221f" stroke-width="1.4"/><path d="M ${x - 5.5} ${y - 5} A 5.5 5.5 0 0 1 ${x + 5.5} ${y - 5} Z" fill="#f4c430" stroke="#24221f" stroke-width="1.4"/>`;
+  const flask = (x, y) => `<path d="M ${x - 3} ${y - 9} V ${y - 4} L ${x - 8} ${y + 7} H ${x + 8} L ${x + 3} ${y - 4} V ${y - 9} Z" fill="${MACHINES[0].light}" stroke="#24221f" stroke-width="1.5" stroke-linejoin="round"/>`;
+  const read = `<svg viewBox="0 0 90 80">${machine(17, 4)}${bubble(16, 38)}${worker(45, 68)}</svg>`;
+  const mix = `<svg viewBox="0 0 90 80"><rect x="6" y="6" width="78" height="22" rx="4" fill="#faf8f2" stroke="#24221f" stroke-width="1.4" stroke-dasharray="3 2"/>${formula.map((f, i) => sym(f, 22 + i * 18, 17, 6)).join('')}${['circle', 'triangle', 'square', 'diamond', 'star'].map((f, i) => `<rect x="${5 + i * 16.5}" y="36" width="14" height="16" rx="2" fill="#fff" stroke="#24221f" stroke-width="1.3"/>${sym(f, 12 + i * 16.5, 44, 4.5)}`).join('')}<rect x="6" y="58" width="78" height="16" rx="3" fill="#f4c430" stroke="#24221f" stroke-width="1.5"/><text x="45" y="70" text-anchor="middle" font-size="10" fill="#24221f">Synthesize</text></svg>`;
+  const deliver = `<svg viewBox="0 0 90 80">${machine(17, 4)}<path d="M 45 62 V 42" stroke="#24221f" stroke-width="2" stroke-dasharray="3 3"/><path d="M 39 46 L 45 38 L 51 46" fill="none" stroke="#24221f" stroke-width="2" stroke-linejoin="round"/>${worker(40, 66)}${flask(54, 70)}</svg>`;
+  const step = (n, svg, text) => `<div class="step">${svg}<span class="n">${n}</span>${text}</div>`;
+  const arrow = '<span class="arrow" aria-hidden="true">→</span>';
+  return [
+    step(1, read, 'Walk up to a machine to read its formula'),
+    step(2, mix, 'At the synthesizer, tap the same symbols'),
+    step(3, deliver, 'Carry the flask back to that machine'),
+  ].join(arrow);
+}
+
 function showStart() {
   const rec = getRecord(GAME_ID);
   overlay.innerHTML = '';
@@ -1389,8 +1468,9 @@ function showStart() {
   card.className = 'card';
   card.innerHTML = `
     <h1>Machine Chemical Romance</h1>
-    <p>Visit a machine to see its formula, copy it into the <b>synthesizer</b>, then carry the flask back before the timer runs out.</p>
-    <p class="subtle"><b>Tap</b> to walk (keyboard: arrows / WASD). Right deliveries add 10s to the clock; wrong formulas and missed timers cost 10s. Dump bad flasks in the waste bin.</p>
+    <div class="howto">${howToSteps()}</div>
+    <p class="subtle"><b>Tap or click</b> anywhere to walk there. That's all you need: everything happens when you walk up. (Keys: arrows / WASD.)</p>
+    <p class="subtle">Right deliveries add 10s; wrong formulas and missed timers cost 10s. Dump bad flasks in the waste bin.</p>
     <ul class="star-goals"></ul>
     <div class="best"></div>
     <div class="actions"><button class="paper-btn primary" type="button">Start</button></div>`;
@@ -1416,6 +1496,7 @@ function start() {
   audio.sfx('start');
   state = newState();
   state.phase = 'countdown';
+  state.guide = getRecord(GAME_ID).plays < GUIDE_PLAYS;
   entry = [];
   target = null;
   closeSynth();

@@ -40,14 +40,23 @@ and deliver each flask to the right machine before its request runs out.
   or missed.
 - **Synthesizer:** stop at it and a panel opens at the bottom of the
   screen (walking past doesn't open it, but does grab a finished flask if
-  your hands are free), with the machines still visible above so you can copy the formula.
-  Pick the machine it's for, tap the symbols, then press Synthesize. Once
-  it closes, for whatever reason, it stays closed until you step away and
-  walk back up (or press Space).
-  While the menu is open the worker can't move: close it with ✕ (or Esc), or
-  wait for a finished flask to land in your hands, which closes it for you. It
-  holds 2 orders, whether brewing or waiting on the rack. Each takes a fixed
-  2.5 s to brew, however long the formula, one at a time.
+  your hands are free). The floor always sits above the space the panel
+  opens into, so nothing moves when it opens, and the machines, their
+  formulas, the worker and the synthesizer all stay in view, even on small
+  phones.
+  - Tap the symbols, then press Synthesize. ⌫ removes the last symbol.
+  - There's no machine to pick: the formula decides. A formula that matches a
+    machine's request is for that machine. A mistyped one goes to the
+    machine whose formula it's closest to, so it's still a wrong delivery
+    there. As you type, the button names the machine ("Synthesize for
+    Crusher") and that machine is outlined in its colour on the floor.
+  - You can walk away at any time, by tapping elsewhere or with the keys. That
+    closes the panel and keeps what you typed. ✕ (or Esc) also closes it.
+  - Once it closes, for whatever reason, it stays closed until you step away
+    and walk back up (or press Space).
+  - It holds 2 orders, whether brewing or waiting on the rack (the rack and
+    the bubbling tank on the floor show them). Each takes a fixed 2.5 s to
+    brew, however long the formula, one at a time.
   - If you're standing at the synthesizer with empty hands when a chemical
     finishes, it goes straight into your hands and the menu closes, so you can
     head off to deliver. If you've already started typing another formula, the
@@ -81,10 +90,20 @@ and deliver each flask to the right machine before its request runs out.
   Everything else happens when you walk up: collecting formulas, opening the
   synthesizer, delivering to the right machine and dumping at the waste bin.
   There's no action button.
-- Keyboard: arrows or WASD to walk, Space (or E) at the synthesizer to reopen
-  it, Esc to close it. There are no keyboard shortcuts for entering formulas:
+- Keyboard: arrows or WASD to walk (also while the synthesizer is open),
+  Space (or E) at the synthesizer to reopen it, Esc to close it. There are no keyboard shortcuts for entering formulas:
   on desktop you click the same buttons you tap on a phone, so neither
   device has an edge.
+
+## Learning to play
+
+- The start screen shows the loop in three doodles: read a machine's
+  formula, tap the same symbols at the synthesizer, carry the flask back. It
+  also says up front that tapping or clicking to walk is all you need.
+- For your first 3 plays, a bouncing arrow shows where to go next, with a
+  label: "read formula" on a machine with a new request, "mix it here" or
+  "pick it up" at the synthesizer, "deliver" on the machine your flask is
+  for, and "dump" at the bin if that machine no longer needs it.
 
 ## Visuals
 
@@ -113,28 +132,40 @@ Paper-prototype doodles drawn in code:
 | Synthesizer | 2 slots, 2.5 s per brew |
 | Walk speed | 300 units/s on a 400 × 480 floor |
 
-Balance was checked with scripted bots that walk to the next job, type each
-formula at a set pace and sometimes get a symbol wrong (15 runs each, 2.5 s brews). They
-read formulas perfectly, so real people will be slower than the same-paced
-bot. The stars are set from human-paced bots:
+Balance was checked with scripted bots (15 runs each, 2.5 s brews), using
+the formula-matched synthesizer (no machine to pick). Each bot:
+- reads a formula at its machine, then types it at the synthesizer, and
+  fetches the next formula while the last one brews;
+- takes a set time per symbol, plus a 0.4 s pause before it starts typing;
+- taps a wrong symbol now and then. 6 times in 10 it notices and fixes it
+  with ⌫, which costs two symbols' time. Otherwise it makes a wrong flask;
+- dumps a flask whose machine no longer needs it.
 
-| Bot | Per symbol | Mistakes | Score | Lasted |
-|---|---|---|---|---|
-| New player | 1.6 s | 15% | 645–1125, average 865 | 1:34–2:18 |
-| Casual | 1.3 s | 10% | 925–1800, average 1313 | 1:51–3:01 |
-| Skilled (fetches formulas while brewing, dumps bad flasks) | 1.0 s | 6% | 1275–2185, average 1785 | 2:17–3:20 |
+They never forget a formula or take a wrong route, so real people will do
+worse than the same-paced bot.
 
-With these stars the bots rarely earn any: only the best skilled runs (up
-to 2185) reach 1★. 2★ and 3★ are for players faster than 1.0 s per symbol
-who rarely make mistakes
+| Bot | Per symbol | Wrong taps | Median score | Range | Lasted (median) | 1★ / 2★ / 3★ (of 15) |
+|---|---|---|---|---|---|---|
+| New player | 1.6 s | 15% | 595 | 165–1070 | 1:29 | 0 / 0 / 0 |
+| Casual | 1.3 s | 10% | 1085 | 875–1390 | 2:00 | 0 / 0 / 0 |
+| Skilled | 1.0 s | 6% | 1915 | 1080–2345 | 2:50 | 3 / 0 / 0 |
+| Fast | 0.8 s | 4% | 2810 | 1875–3740 | 3:35 | 14 / 8 / 4 |
+| Expert | 0.6 s | 3% | 5210 | 2885–6380 | 5:45 | 15 / 15 / 14 |
+| Pro | 0.45 s | 2% | 16040 | 9490–16585 | 15:00 (cap) | 15 / 15 / 15 |
 
-**Known issue:** with the 25 s floor on requests, a superhuman typist
-(0.35 s per symbol) never runs out of time: it makes a delivery about every
-6.5 s, and each one adds 10 s. At human pace the clock does run out.
+3★ takes about 0.8 s per symbol (a 5-symbol formula in about 4 s) to get
+sometimes, and 0.6 s to get almost every time. Above that pace scores climb
+steeply: each right delivery adds 10 s, so once you deliver faster than the
+clock runs down, the run keeps going.
+
+**Known issue:** with the 25 s floor on requests, a superhuman typist never
+runs out of time. The 0.45 s bot was still going when the sim stopped it at
+15 minutes. At human pace the clock does run out.
 
 `?debug` exposes `window.mcr`:
 - `sim(seconds, act, every)` fast-forwards a run. `act` sets `state.input`:
-  `{ tx, ty }` to walk, `synth: { formula, machine }`, `take` (finished
+  `{ tx, ty }` to walk, `synth: { formula }` (the formula picks the machine,
+  or pass `machine` to force one), `take` (finished
   flasks are also picked up automatically).
 - `reqTime = [min, max]`, `reqShrink`, `reqFloor`, `reqMin`, `formulaStep`,
   `formulaMax` and `roundTime` change the request timers, the ramp and the
