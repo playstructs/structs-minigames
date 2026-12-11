@@ -27,20 +27,39 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
   with its claw at the bottom. It can only move and grab or let go. Its body
   bumps into walls and crates, so the claw can't get right up against the top
   wall.
-- **Grab anywhere:** the Grab button grabs the wire point nearest the claw, within a
-  16-unit reach. Where loops of a coil overlap, it grabs the loop closest to
-  the plug.
+- **Grab:** the Grab button grabs a plug if one is within the claw's 16-unit
+  reach (that's almost always what you want). Otherwise it grabs the nearest
+  point of any wire. The wire Grab would take glows green.
 - **Stiff, fixed-length wires:** each wire is a chain of 8-unit segments that
-  never stretch and bend at most 34° per segment. Each starts with a short
-  straight lead out from its wall anchor (7 segments), then a loose coil
-  (about 20-unit radius), then 16 segments of slack in a small S out to the
-  plug. Starting wires never leave the floor, and crates stay 22 units clear
-  of them. Only the wire you're holding moves;
-  loose wires lie still. Pulling straightens coils. When a wire is at full
-  stretch, the bot just can't move further that way: it slides along
-  whichever direction still has slack, or stays put. A held wire never drags
-  the bot around. Parts of a dragged wire move at most
-  220 units/s, so wires don't whip around.
+  never stretch and bend at most 34° per segment. Up against a crate they
+  may bend up to 80°, so they wrap around its corners instead of jamming on
+  them. Each starts with a short straight lead out from its wall anchor (7
+  segments), then a loose coil (about 20-unit radius), then 16 segments of
+  slack in a small S out to the plug. Starting wires never leave the floor,
+  and crates stay 22 units clear of them.
+  - Only the wire you're holding moves; loose wires lie still. The held wire
+    is drawn on top with a yellow glow.
+  - Both ends grip the wire, like a real cable: the first segment always
+    points straight out of the wall, and the claw holds the wire where it
+    touched it, keeping the direction it had there (the bot never rotates).
+    Grabbing doesn't move the wire, and a held wire stays perfectly still
+    while the bot does.
+  - Each point of a held wire only moves as far as its segments force it
+    to. So when you pull, a coil stays where it is and gets smaller, until
+    it's too tight to bend any further. The length still in it is then
+    locked up.
+  - Keep pulling against a tight wire and its kinks slowly work loose: the
+    tightest bends give a little more the longer you strain it (fully after
+    1.2 s), until the kink pops out. Let go of the pull and it stiffens
+    again.
+  - When a held wire can't give, the bot just can't move further that way:
+    it slides along whichever direction still has slack, or stays put. The
+    wire glows red, the bot's light turns red and a message says why:
+    "Kinked! Keep pulling" when length is locked up in a coil, "Wire too
+    short!" when it's really at full length. A held wire never drags the
+    bot around.
+  - Parts of a dragged wire move at most 220 units/s, so wires don't whip
+    around.
 - **Fixed anchor, matching socket:** one end is fixed to a wall anchor. The
   plug only snaps into the floor socket with the same colour and symbol
   (circle, square, triangle, diamond, star), within 12 units. A wire is about
@@ -48,15 +67,16 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
 - **Hazards:** random space-time tears and holes in the floor. They're kept
   clear of anchors, sockets, the starting wires, the bot's start and the straight line
   from each anchor to its socket.
-- **Obstacles:** crates block the bot, and wires snag on them.
+- **Obstacles:** crates block the bot. Wires wrap around them and slide off
+  again as soon as you move back.
 
 ## Controls
 
 - Touch or mouse: **drag** anywhere on the board to move the bot. The drag is
   relative, like a trackpad, and the bot follows at its own speed. Tapping
   the board does nothing else.
-- **Grab / Release button** under the board: grabs the wire point nearest the
-  claw, or lets go. It reacts the moment you press it, so you can steer with
+- **Grab / Release button** under the board: grabs a plug in reach (or else
+  the nearest bit of wire), or lets go. It reacts the moment you press it, so you can steer with
   one finger and press it with another. It's grey when nothing is in reach,
   green when something is, and yellow (Release) while you're holding a wire.
 - Keyboard: arrows or WASD to move, Space (or E) to grab or let go.
@@ -69,7 +89,10 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
 - Holes: jagged dark pits with cracked rims.
 - Crates: hatched cardboard boxes with an X.
 - Wires: thick coloured marker lines from a grey wall anchor with a colour
-  stripe, ending in a white plug marked with its symbol.
+  stripe, ending in a white plug marked with its symbol. Each has a
+  paper-white edge, so where wires cross you can see which one is on top.
+  The wire you're holding glows yellow (red when it's at full length), and
+  the one Grab would take glows green.
 - Sockets: white floor plates showing the symbol. The matching socket pulses
   while you hold its wire, and fills in once it's connected.
 - The bot: a blue-grey upright arm with wheels on its sides, a face at the
@@ -81,10 +104,10 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
 
 | Setting | Value |
 |---|---|
-| Stars | 1★ 3 wires · 2★ 6 wires · 3★ 9 wires (provisional) |
+| Stars | 1★ 5 wires · 2★ 10 wires · 3★ 15 wires |
 | Time | 90 s, +10 s per board cleared |
 | Bot | 150 units/s, reach 16 |
-| Wire | 8-unit segments, bend ≤ 0.6 rad, length 1.25 × distance + 50, snap 12 |
+| Wire | 8-unit segments, bend ≤ 0.6 rad (≤ 1.4 rad against a crate; up to 2.4× while strained, after 1.2 s), length 1.25 × distance + 50, snap 12 |
 | Board | 400 × 560 units |
 
 Balance was checked with a scripted bot that grabs the reachable point
@@ -93,8 +116,22 @@ along when it's pulled tight. It steers its body around hazards but pays no
 attention to where the trailing wire goes. That's the main skill here, so it
 mostly dies by dragging a wire through a tear. Its best runs cleared the
 first board (3 wires) in about 30 s, and typical runs got 0–2. A person who
-watches the wire should do much better, so treat the star thresholds as a
-guess until someone has played it.
+watches the wire should do much better. The stars (5, 10 and 15 wires) were
+set from playtesting the current wire handling.
+
+The wire handling was checked with a scripted test (30 runs of 60 s,
+hazards removed) that grabs each plug and drags it straight at its socket:
+
+| | Original stiff wires | Coils stay and tighten |
+|---|---|---|
+| Wires connected per minute (with crates) | 3.3 | 3.7 |
+| Time spent pulled tight | about 60% | about 56% |
+| Share of the wire usable when it first goes tight (plug grabbed) | 61% | 62% |
+| Stuck on a wire for good, per run | 1.4 | 0.4 |
+| Wire movement while holding still | about 5 units every 0.1 s, forever | none |
+
+So the challenge is about the same, but a wire that seems stuck can usually
+be worked loose by pulling.
 
 `?debug` exposes `window.reconnect`:
 - `board(n)` jumps to board n.
