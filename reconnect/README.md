@@ -44,6 +44,10 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
     touched it, keeping the direction it had there (the bot never rotates).
     Grabbing doesn't move the wire, and a held wire stays perfectly still
     while the bot does.
+  - Grab the plug, or the wire up to 2 segments behind it, and the claw
+    turns the plug to point at its socket (smoothly, at up to 6 rad/s) and
+    keeps it aimed there as you move. It stops turning once the plug is
+    within snapping range.
   - Each point of a held wire only moves as far as its segments force it
     to. So when you pull, a coil stays where it is and gets smaller, until
     it's too tight to bend any further. The length still in it is then
@@ -104,7 +108,7 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
 
 | Setting | Value |
 |---|---|
-| Stars | 1★ 5 wires · 2★ 10 wires · 3★ 15 wires |
+| Stars | 1★ 8 wires · 2★ 16 wires · 3★ 24 wires |
 | Time | 90 s, +10 s per board cleared |
 | Bot | 150 units/s, reach 16 |
 | Wire | 8-unit segments, bend ≤ 0.6 rad (≤ 1.4 rad against a crate; up to 2.4× while strained, after 1.2 s), length 1.25 × distance + 50, snap 12 |
@@ -116,7 +120,7 @@ along when it's pulled tight. It steers its body around hazards but pays no
 attention to where the trailing wire goes. That's the main skill here, so it
 mostly dies by dragging a wire through a tear. Its best runs cleared the
 first board (3 wires) in about 30 s, and typical runs got 0–2. A person who
-watches the wire should do much better. The stars (5, 10 and 15 wires) were
+watches the wire should do much better. The stars (8, 16 and 24 wires) were
 set from playtesting the current wire handling.
 
 The wire handling was checked with a scripted test (30 runs of 60 s,

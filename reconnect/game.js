@@ -7,7 +7,7 @@ import { GAMES } from '../games.js';
 // ---- Tuning --------------------------------------------------------------
 
 const GAME_ID = 'reconnect';
-const STAR_WIRES = [5, 10, 15]; // wires reconnected for 1, 2 and 3 stars
+const STAR_WIRES = [8, 16, 24]; // wires reconnected for 1, 2 and 3 stars
 const TIME_LIMIT = 90; // seconds
 const CLEAR_BONUS = 10; // seconds added for clearing a board
 
@@ -24,6 +24,8 @@ const SEG = 8; // segment length
 const MAX_BEND = 0.6; // radians a wire can bend per segment (~34°)
 const KINK_TIME = 1.2; // seconds of pulling against a tight wire to work a kink loose
 const KINK_GIVE = 1.4; // how much further a fully strained wire can bend (× MAX_BEND)
+const PLUG_GRIP = 2; // grabbing within this many segments of the plug aims it at its socket
+const AIM_SPEED = 6; // radians/s the claw turns a held plug towards its socket
 const CRATE_BEND = 1.4; // ...but up to this (~80°) where it's against a crate
 const CRATE_GAP = 3; // how close to a crate counts as "against" it
 const WIRE_R = 2.5; // wire thickness (radius) for collisions
@@ -571,6 +573,21 @@ function updateBot(dt) {
     const ease = Math.max(0, 1 - (Math.hypot(mx, my) * 0.6) / (Math.hypot(hold.ox, hold.oy) || 1));
     hold.ox *= ease;
     hold.oy *= ease;
+    // Holding the plug (or just behind it), the claw turns it to point at its
+    // socket, smoothly, so the plug never snaps round.
+    if (hold.i >= w.pts.length - 1 - PLUG_GRIP) {
+      const ax = w.sx - (b.x + hold.ox);
+      const ay = w.sy - (b.y + hold.oy);
+      if (Math.hypot(ax, ay) > SNAP) {
+        const cur = Math.atan2(hold.uy, hold.ux);
+        let d = Math.atan2(ay, ax) - cur;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        const a = cur + clamp(d, -AIM_SPEED * dt, AIM_SPEED * dt);
+        hold.ux = Math.cos(a);
+        hold.uy = Math.sin(a);
+      }
+    }
     // Keep pulling against a tight wire and its kinks slowly work loose:
     // the tightest bends give a little more the longer you strain it.
     const pulling = (vx || vy) && b.taut > 0.5;
