@@ -7,7 +7,7 @@ import { GAMES } from '../games.js';
 // ---- Tuning --------------------------------------------------------------
 
 const GAME_ID = 'reconnect';
-const STAR_WIRES = [3, 6, 9]; // wires reconnected for 1, 2 and 3 stars
+const STAR_WIRES = [8, 16, 24]; // wires reconnected for 1, 2 and 3 stars
 const TIME_LIMIT = 90; // seconds
 const CLEAR_BONUS = 10; // seconds added for clearing a board
 
@@ -22,19 +22,31 @@ const boardPlan = (n) => ({
 // Wires: chains of stiff, fixed-length segments.
 const SEG = 8; // segment length
 const MAX_BEND = 0.6; // radians a wire can bend per segment (~34°)
+const KINK_TIME = 1.2; // seconds of pulling against a tight wire to work a kink loose
+const KINK_GIVE = 1.4; // how much further a fully strained wire can bend (× MAX_BEND)
+const PLUG_GRIP = 2; // grabbing within this many segments of the plug aims it at its socket
+const AIM_SPEED = 6; // radians/s the claw turns a held plug towards its socket
+const AIM_BACK = 12; // segments behind the claw whose curl decides which way the plug turns
+const AIM_LONG = 1; // the plug may turn up to this much past a half turn to unwind its wire
+const AIM_HIT = 0.6; // how much each bit of wire in the way counts against turning that way
+const CRATE_BEND = 1.4; // ...but up to this (~80°) where it's against a crate
+const CRATE_GAP = 3; // how close to a crate counts as "against" it
 const WIRE_R = 2.5; // wire thickness (radius) for collisions
 const SLACK = 1.25; // wire length = anchor-to-socket distance × this + EXTRA
 const EXTRA = 50;
 const SNAP = 12; // plug snaps into its socket within this distance
 const ITERATIONS = 12;
+const TAUT = 1; // the wire is pulled tight when it falls this far short of the claw
 const MAX_DRAG = 220; // units/s: fastest any part of a wire can move
 
 // The bot.
 const BOT_SPEED = 150; // units/s
+const LIVES = 3; // hits from a tear or hole before the run ends
+const SAFE_TIME = 1.5; // seconds the bot can't be hurt again after a hit
 const REACH = 16; // claw grabs the nearest wire point within this
-// A tall, narrow arm with the claw at the bottom (0, 0). It never rotates.
+// A short, narrow arm with the claw at the bottom (0, 0). It never rotates.
 const PARTS = [
-  { x: -7, y: -38, w: 14, h: 34 }, // arm
+  { x: -7, y: -22, w: 14, h: 18 }, // arm
   { x: -6, y: -6, w: 12, h: 8 }, // claw
 ];
 
@@ -62,11 +74,12 @@ const formatTime = (secs) => `${Math.floor(secs / 60)}:${String(Math.floor(secs 
 
 const hud = document.createElement('div');
 hud.className = 'hud';
-hud.innerHTML = '<span class="hud-time" aria-label="Time left">1:30</span><span class="hud-score" aria-label="Wires reconnected">0</span><span class="hud-stars"></span>';
+hud.innerHTML = '<span class="hud-time" aria-label="Time left">1:30</span><span class="hud-score" aria-label="Wires reconnected">0</span><span class="hud-lives"></span><span class="hud-stars"></span>';
 mountTopBar(shell, { extra: hud });
 const hudTime = hud.querySelector('.hud-time');
 const hudScore = hud.querySelector('.hud-score');
 const hudStars = hud.querySelector('.hud-stars');
+const hudLives = hud.querySelector('.hud-lives');
 
 let view = { scale: 1, ox: 0, oy: 0, cw: 0, ch: 0, dpr: 1 };
 
@@ -79,12 +92,6 @@ function layout() {
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const angDiff = (a, b) => {
-  let d = b - a;
-  while (d > Math.PI) d -= Math.PI * 2;
-  while (d < -Math.PI) d += Math.PI * 2;
-  return d;
-};
 // Distance from a point to a rectangle (0 inside).
 const rectDist = (px, py, r) => Math.hypot(Math.max(r.x - px, 0, px - (r.x + r.w)), Math.max(r.y - py, 0, py - (r.y + r.h)));
 // Distance from a point to a segment.
@@ -114,6 +121,8 @@ function newState() {
     score: 0,
     board: 0,
     clearT: 0, // > 0 while showing "board clear"
+    lives: LIVES,
+    safeT: 0, // > 0 while the bot can't be hurt (just after a hit)
     bot: { x: 0, y: 0, grab: null, taut: 0, tx: 0, ty: 0, moving: false },
     input: { x: 0, y: 0, grab: false }, // set by the bot in the sim
     wires: [],
@@ -255,7 +264,7 @@ function makeWire(a, s, color, dist) {
     const p = pts[i - 1];
     pts.push({ x: p.x + Math.cos(ang) * SEG, y: p.y + Math.sin(ang) * SEG });
   }
-  return { pts, color, ax: a.x, ay: a.y, anx: a.nx, any: a.ny, sx: s.x, sy: s.y, done: false, doneT: 0, tension: 0 };
+  return { pts, start: pts.map((p) => ({ ...p })), color, ax: a.x, ay: a.y, anx: a.nx, any: a.ny, sx: s.x, sy: s.y, done: false, doneT: 0, tension: 0 };
 }
 
 function startBoard() {
@@ -272,6 +281,7 @@ function startBoard() {
   state.bot.grab = null;
   state.bot.taut = 0;
   state.clearT = 0;
+  state.safeT = 0;
 }
 
 // ---- Wire physics --------------------------------------------------------
@@ -296,54 +306,135 @@ function collidePoint(p) {
   p.y = clamp(p.y, WALL - 1, H - WALL + 1);
 }
 
-// Place `p` SEG away from `from`, in its current direction but bent no more
-// than MAX_BEND from the direction `prev` -> `from` (when there is a prev).
-function follow(p, from, prev, pull = null, k = 0) {
+// Is this wire point up against a crate?
+const atCrate = (p) => state.crates.some((c) => rectDist(p.x, p.y, c) < WIRE_R + CRATE_GAP);
+
+// Move `p` along the line from `from` so it ends up exactly SEG away, but
+// bent no more than MAX_BEND from the direction `prev` -> `from` (CRATE_BEND
+// where it's against a crate, so it can wrap a corner). A point only moves as
+// far as its segment forces it to, so a wire on the floor keeps its shape
+// except where it's being pulled, and nothing turns it towards the claw.
+// That's what keeps coils in place: pull on one and it tightens where it is
+// until it can't bend any tighter, and the length left in it stays locked up.
+let wireGive = 0; // 0..1: how hard the held wire is being strained
+
+function place(p, from, prev = null) {
   let a = Math.atan2(p.y - from.y, p.x - from.x);
-  // Under tension, segments swing toward the point pulling them: coils unwind.
-  if (pull && k > 0) a += angDiff(a, Math.atan2(pull.y - from.y, pull.x - from.x)) * k;
   if (prev) {
     const base = Math.atan2(from.y - prev.y, from.x - prev.x);
-    const d = angDiff(base, a);
-    if (Math.abs(d) > MAX_BEND) a = base + Math.sign(d) * MAX_BEND;
+    let d = a - base;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    const max = atCrate(from) ? CRATE_BEND : MAX_BEND * (1 + wireGive * KINK_GIVE);
+    if (Math.abs(d) > max) a = base + Math.sign(d) * max;
   }
   p.x = from.x + Math.cos(a) * SEG;
   p.y = from.y + Math.sin(a) * SEG;
 }
 
-// Held wire: a chain solver (FABRIK). The held point goes to the claw, the
-// first point stays on its anchor, every segment keeps its length and bends
-// no more than MAX_BEND, and the wire snags on crates. The free tail trails
-// behind. Returns how far the held point ended up from the claw: > 0 means
-// the wire is pulled tight.
-function solveWire(w, g, tx, ty, dt) {
+// Held wire. The wall anchor and the claw both grip the wire, so neither
+// end can spin: the first segment keeps pointing out of the wall, and the
+// segments either side of the held point keep the direction they had when
+// it was grabbed (the bot never rotates). Each step lays the wire from the
+// claw back to the anchor, then from the anchor out to the claw (FABRIK),
+// keeping every segment SEG long and within its bend limit, and slides points around
+// crates. With both ends gripped a coil can't roll off either end: pull on
+// it and it tightens where it is until it can't get any smaller. The part
+// past the held point trails behind. Returns how far the wire falls short of
+// the claw: > 0 means it's pulled tight.
+// How much the last AIM_BACK segments of wire curl (signed radians) up to
+// the claw at point g, ending in the claw's direction ang.
+function wireCurl(w, g, ang) {
+  const pts = w.pts;
+  const from = Math.max(1, g - AIM_BACK);
+  let t = 0;
+  let prev = Math.atan2(pts[from].y - pts[from - 1].y, pts[from].x - pts[from - 1].x);
+  for (let k = from + 1; k < g; k++) {
+    const a = Math.atan2(pts[k].y - pts[k - 1].y, pts[k].x - pts[k - 1].x);
+    t += Math.atan2(Math.sin(a - prev), Math.cos(a - prev));
+    prev = a;
+  }
+  return t + Math.atan2(Math.sin(ang - prev), Math.cos(ang - prev));
+}
+
+// How many bits of wire lie in the way of turning a held plug from angle
+// ang by d: near the claw (cx, cy), in the sector swept by the plug in front
+// or by the wire behind the claw. Counts other loose wires and this wire,
+// leaving out the few points right next to the claw that turn with it.
+function sweepHits(w, g, cx, cy, ang, d) {
+  const R = SEG * 3.5;
+  const lo = Math.min(0, d);
+  const hi = Math.max(0, d);
+  const inSweep = (a) => {
+    for (const base of [ang, ang + Math.PI]) {
+      const t = ((a - base - lo) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      if (t <= hi - lo) return true;
+    }
+    return false;
+  };
+  let hits = 0;
+  for (const o of state.wires) {
+    if (o.done) continue;
+    o.pts.forEach((p, k) => {
+      if (o === w && k >= g - 3 && k <= g + 3) return;
+      const dx = p.x - cx;
+      const dy = p.y - cy;
+      if (dx * dx + dy * dy < R * R && inSweep(Math.atan2(dy, dx))) hits++;
+    });
+  }
+  return hits;
+}
+
+function solveWire(w, hold, tx, ty, dt) {
   const pts = w.pts;
   const n = pts.length;
-  const claw = { x: tx, y: ty };
+  const g = hold.i;
   const old = pts.map((p) => ({ x: p.x, y: p.y }));
-  for (let it = 0; it < ITERATIONS; it++) {
-    const k = it === 0 ? (w.tension > 0.5 ? 0.12 : 0.03) : 0;
-    // From the claw back to the anchor...
-    pts[g].x = tx;
-    pts[g].y = ty;
-    for (let i = g - 1; i >= 0; i--) follow(pts[i], pts[i + 1], i + 2 <= g ? pts[i + 2] : null);
-    // ...then from the anchor out to the claw.
+  const grip = g - 1 > 1; // room to grip the wire's direction on the anchor side
+  const fix = () => {
     pts[0].x = w.ax;
     pts[0].y = w.ay;
-    for (let i = 1; i <= g; i++) {
-      follow(pts[i], pts[i - 1], i >= 2 ? pts[i - 2] : null, claw, k);
+    pts[1].x = w.ax + w.anx * SEG;
+    pts[1].y = w.ay + w.any * SEG;
+    pts[g].x = tx;
+    pts[g].y = ty;
+    if (grip) {
+      pts[g - 1].x = tx - hold.ux * SEG;
+      pts[g - 1].y = ty - hold.uy * SEG;
+    }
+  };
+  const top = grip ? g - 2 : g - 1; // last free point before the claw
+  let short = 0;
+  const forward = () => {
+    for (let i = 2; i <= top; i++) {
+      place(pts[i], pts[i - 1], pts[i - 2]);
+      collidePoint(pts[i]);
+    }
+    const next = pts[top + 1];
+    short = top >= 1 ? Math.max(0, Math.hypot(next.x - pts[top].x, next.y - pts[top].y) - SEG) : 0;
+  };
+  for (let it = 0; it < ITERATIONS; it++) {
+    fix();
+    for (let i = top; i >= 2; i--) place(pts[i], pts[i + 1], pts[i + 2]);
+    fix();
+    forward();
+  }
+  fix();
+  forward();
+  // The tail beyond the held point trails along, gripped straight through
+  // the claw.
+  if (g + 1 < n) {
+    pts[g + 1].x = tx + hold.ux * SEG;
+    pts[g + 1].y = ty + hold.uy * SEG;
+    for (let i = g + 2; i < n; i++) {
+      place(pts[i], pts[i - 1], pts[i - 2]);
       collidePoint(pts[i]);
     }
   }
-  // The tail beyond the held point trails along.
-  for (let i = g + 1; i < n; i++) {
-    follow(pts[i], pts[i - 1], pts[i - 2]);
-    collidePoint(pts[i]);
-  }
-  w.tension = Math.hypot(pts[g].x - tx, pts[g].y - ty);
+  w.tension = short;
   // No point moves faster than a wire can be dragged: no whipping.
   const max = MAX_DRAG * dt;
-  for (let i = 1; i < n; i++) {
+  for (let i = 2; i < n; i++) {
     const dx = pts[i].x - old[i].x;
     const dy = pts[i].y - old[i].y;
     const d = Math.hypot(dx, dy);
@@ -375,23 +466,23 @@ function moveBot(dx, dy) {
   return hit;
 }
 
-// The wire point the claw would grab: the nearest one in reach, except that
-// where loops of a coil overlap it takes the one closest to the plug end.
+// The wire point the claw would grab: a plug if one is in reach (that's
+// almost always what you want), otherwise the nearest point of any wire.
 function nearestGrab() {
   const b = state.bot;
-  const cands = [];
+  let best = null;
+  let plug = null;
   for (const w of state.wires) {
     if (w.done) continue;
-    for (let i = 1; i < w.pts.length; i++) {
+    const last = w.pts.length - 1;
+    for (let i = 1; i <= last; i++) {
       const d = Math.hypot(w.pts[i].x - b.x, w.pts[i].y - b.y);
-      if (d < REACH) cands.push({ w, i, d });
+      if (d >= REACH) continue;
+      if (!best || d < best.d) best = { w, i, d };
+      if (i === last && (!plug || d < plug.d)) plug = { w, i, d };
     }
   }
-  if (!cands.length) return null;
-  const near = Math.min(...cands.map((c) => c.d));
-  const close = cands.filter((c) => c.d <= near + 5);
-  const w = close.find((c) => c.d === near).w;
-  return close.filter((c) => c.w === w).reduce((a, c) => (c.i > a.i ? c : a));
+  return plug ?? best;
 }
 
 function toggleGrab() {
@@ -408,7 +499,16 @@ function toggleGrab() {
     if (!silent) text(b.x, b.y - 54, 'Nothing in reach', INK.pencil, 10);
     return;
   }
-  b.grab = { w: g.w, i: g.i };
+  // The claw holds the wire where it touched it, so grabbing doesn't yank it.
+  // It also grips the wire's direction there (the bot never rotates).
+  const pts = g.w.pts;
+  const p = pts[g.i];
+  const a = pts[g.i - 1];
+  const z = pts[g.i + 1];
+  const ux = z ? z.x - a.x : p.x - a.x;
+  const uy = z ? z.y - a.y : p.y - a.y;
+  const ul = Math.hypot(ux, uy) || 1;
+  b.grab = { w: g.w, i: g.i, ox: p.x - b.x, oy: p.y - b.y, ux: ux / ul, uy: uy / ul };
   play(() => sfx('grab'));
 }
 
@@ -459,7 +559,8 @@ function update(dt) {
     }
     updateBot(dt);
     if (state.phase !== 'playing') return;
-    checkHazards();
+    state.safeT = Math.max(0, state.safeT - dt);
+    if (state.safeT <= 0) checkHazards();
   } else if (state.phase === 'over') {
     state.overT += dt;
     if (state.overT > 1.3 && !silent) finish();
@@ -520,23 +621,67 @@ function updateBot(dt) {
     if (w.done) continue;
     // Wires lie still on the floor unless held.
     if (!b.grab || b.grab.w !== w) continue;
-    const g = b.grab.i;
+    // The held point eases into the claw as the bot moves (not all at once).
+    const hold = b.grab;
+    const ease = Math.max(0, 1 - (Math.hypot(mx, my) * 0.6) / (Math.hypot(hold.ox, hold.oy) || 1));
+    hold.ox *= ease;
+    hold.oy *= ease;
+    // Holding the plug (or just behind it), the claw turns it to point at its
+    // socket, smoothly, so the plug never snaps round.
+    if (hold.i >= w.pts.length - 1 - PLUG_GRIP) {
+      const ax = w.sx - (b.x + hold.ox);
+      const ay = w.sy - (b.y + hold.oy);
+      if (Math.hypot(ax, ay) > SNAP) {
+        // Which way round? Usually the short way. But when the socket is
+        // roughly behind the plug, either way is a big swing, so pick the way
+        // that sweeps the plug (and the wire behind the claw) across fewer
+        // bits of wire, and that unwinds the curl already in the last stretch
+        // of wire rather than winding it tighter into a new kink.
+        const wrap = (x) => Math.atan2(Math.sin(x), Math.cos(x));
+        const cur = Math.atan2(hold.uy, hold.ux);
+        const short = wrap(Math.atan2(ay, ax) - cur);
+        const long = short - Math.sign(short) * Math.PI * 2;
+        let d = short;
+        if (Math.abs(long) <= Math.PI + AIM_LONG) {
+          if (hold.turn) {
+            // Already turning: keep going the same way, no dithering.
+            d = Math.sign(short) === hold.turn ? short : long;
+          } else {
+            const curl = wireCurl(w, hold.i, cur);
+            const cost = (dd) => Math.abs(curl + dd) + AIM_HIT * sweepHits(w, hold.i, b.x + hold.ox, b.y + hold.oy, cur, dd);
+            d = cost(long) < cost(short) ? long : short;
+          }
+        }
+        hold.turn = Math.abs(d) > 0.05 ? Math.sign(d) : 0;
+        const a = cur + clamp(d, -AIM_SPEED * dt, AIM_SPEED * dt);
+        hold.ux = Math.cos(a);
+        hold.uy = Math.sin(a);
+      }
+    }
+    // Keep pulling against a tight wire and its kinks slowly work loose:
+    // the tightest bends give a little more the longer you strain it.
+    const pulling = (vx || vy) && b.taut > 0.5;
+    hold.strain = clamp((hold.strain ?? 0) + (pulling ? dt / KINK_TIME : -dt * 2), 0, 1);
+    wireGive = hold.strain;
     const before = w.pts.map((p) => ({ x: p.x, y: p.y }));
-    let off = solveWire(w, g, b.x, b.y, dt);
-    if (off > 1 && (mx || my)) {
+    let off = solveWire(w, hold, b.x + hold.ox, b.y + hold.oy, dt);
+    if (off > TAUT && (mx || my)) {
       // At full stretch the wire won't give, so the bot simply can't go that
       // way. It never gets dragged: try sliding along one axis, else stay put.
       const tries = [[mx, 0], [0, my], [0, 0]];
       for (const [tx, ty] of tries) {
-        w.pts.forEach((p, k) => {
-          p.x = before[k].x;
-          p.y = before[k].y;
-        });
+        w.pts.forEach((p, k) => Object.assign(p, before[k]));
         b.x = sx;
         b.y = sy;
         if (tx || ty) moveBot(tx, ty);
-        off = solveWire(w, g, b.x, b.y, dt);
-        if (off <= 1) break;
+        off = solveWire(w, hold, b.x + hold.ox, b.y + hold.oy, dt);
+        if (off <= TAUT) break;
+      }
+      if (b.taut < 0.5 && !silent && state.played - (b.tautMsgT ?? -9) > 2) {
+        // Is it really out of wire, or is length locked up in a kinked coil?
+        b.tautMsgT = state.played;
+        const kinked = Math.hypot(b.x - w.ax, b.y - w.ay) < hold.i * SEG * 0.85;
+        text(b.x, b.y - 36, kinked ? 'Kinked! Keep pulling' : 'Wire too short!', INK.red, 11);
       }
       b.taut = 1;
     }
@@ -570,19 +715,48 @@ function connect(w) {
   }
 }
 
-// Losing: the bot or any loose wire touching a tear or a hole.
+// The bot or any loose wire touching a tear or a hole costs a life.
 function checkHazards() {
   const b = state.bot;
   const rects = botRects(b.x, b.y);
   for (const h of [...state.tears, ...state.holes]) {
     const r = h.kind === 'hole' ? h.r * 0.85 : h.r;
-    if (rects.some((q) => rectDist(h.x, h.y, q) < r)) return end(h.kind, h, b.x, b.y);
+    if (rects.some((q) => rectDist(h.x, h.y, q) < r)) return hit(h.kind, h, b.x, b.y);
     for (const w of state.wires) {
       if (w.done) continue;
       for (const p of w.pts) {
-        if (Math.hypot(p.x - h.x, p.y - h.y) < r + WIRE_R * 0.5) return end(h.kind, h, p.x, p.y, w);
+        if (Math.hypot(p.x - h.x, p.y - h.y) < r + WIRE_R * 0.5) return hit(h.kind, h, p.x, p.y, w);
       }
     }
+  }
+}
+
+// Lose a life. With lives left, whatever touched the hazard goes back where
+// it started (the bot to its start spot, a wire to its starting coil), the
+// claw lets go, and the bot is safe for a moment. Out of lives ends the run.
+function hit(cause, h, x, y, w) {
+  state.lives--;
+  if (state.lives <= 0) return end(cause, h, x, y, w);
+  const b = state.bot;
+  state.shake = 0.7;
+  state.safeT = SAFE_TIME;
+  b.grab = null;
+  b.taut = 0;
+  wireGive = 0;
+  if (w) {
+    w.pts = w.start.map((p) => ({ ...p }));
+    w.tension = 0;
+  } else {
+    b.x = b.tx = BOT_START.x;
+    b.y = b.ty = BOT_START.y;
+    // Restart any drag from here, so the bot doesn't race back to the hazard.
+    if (drag) Object.assign(drag, { bx: b.x, by: b.y, sx: drag.x, sy: drag.y });
+  }
+  play(() => sfx(cause === 'tear' ? 'zap' : 'fall'));
+  if (!silent) {
+    burst(x, y, 12, cause === 'tear' ? '#8a3fc4' : INK.marker);
+    const left = `${state.lives} ${state.lives === 1 ? 'life' : 'lives'} left`;
+    text(x, y - 20, `${cause === 'tear' ? 'ZAP!' : 'Whoops!'} ${left}`, cause === 'tear' ? '#8a3fc4' : INK.red, 14);
   }
 }
 
@@ -796,7 +970,8 @@ function render() {
   for (const c of state.crates) drawCrate(c);
   for (const w of state.wires) drawSocket(w);
   for (const w of state.wires) if (w.done) drawWire(w);
-  for (const w of state.wires) if (!w.done) drawWire(w);
+  for (const w of state.wires) if (!w.done && state.bot.grab?.w !== w) drawWire(w);
+  if (state.bot.grab) drawWire(state.bot.grab.w);
   for (const w of state.wires) drawAnchor(w);
   for (const h of state.tears) drawTear(h);
   drawBot();
@@ -1029,6 +1204,21 @@ function drawWire(w) {
     ctx.lineTo(e.x, e.y);
   };
   ctx.globalAlpha = w.done ? 0.55 : 1;
+  const b = state.bot;
+  const held = b.grab?.w === w;
+  const preview = !b.grab && state.phase === 'playing' && nearestGrab()?.w === w;
+  // A glow on the wire you're holding, or the one Grab would take.
+  if (held || preview) {
+    path();
+    ctx.strokeStyle = held && b.taut > 0.2 ? 'rgba(217, 65, 43, 0.45)' : held ? 'rgba(244, 196, 48, 0.55)' : 'rgba(46, 158, 79, 0.35)';
+    ctx.lineWidth = WIRE_R * 2 + 9;
+    ctx.stroke();
+  }
+  // A paper-white edge, so where wires cross you can see which is on top.
+  path();
+  ctx.strokeStyle = '#fbf8ee';
+  ctx.lineWidth = WIRE_R * 2 + 5;
+  ctx.stroke();
   path();
   ctx.strokeStyle = INK.marker;
   ctx.lineWidth = WIRE_R * 2 + 2;
@@ -1084,12 +1274,14 @@ function drawBot() {
   }
   const jig = b.taut > 0 ? Math.sin(now * 60) * b.taut * 0.8 : 0;
   ctx.save();
+  // Blink while safe after a hit.
+  if (state.safeT > 0 && Math.floor(now * 10) % 2) ctx.globalAlpha = 0.35;
   ctx.translate(b.x + jig, b.y);
   // Wheels on either side of the arm.
   ctx.fillStyle = INK.marker;
-  for (const [wx, wy] of [[-8, -32], [8, -32], [-8, -12], [8, -12]]) {
+  for (const [wx, wy] of [[-8, -18], [8, -18], [-8, -8], [8, -8]]) {
     ctx.beginPath();
-    ctx.ellipse(wx, wy, 2.4, 4, 0, 0, Math.PI * 2);
+    ctx.ellipse(wx, wy, 2.4, 3.4, 0, 0, Math.PI * 2);
     ctx.fill();
   }
   // The arm.
@@ -1098,15 +1290,15 @@ function drawBot() {
   ctx.fillRect(arm.x, arm.y, arm.w, arm.h);
   ctx.strokeStyle = INK.marker;
   ctx.lineWidth = 2;
-  sketchRect(ctx, arm.x, arm.y, arm.w, arm.h, 40, { wobble: 0.7, passes: 1 });
+  sketchRect(ctx, arm.x, arm.y, arm.w, arm.h, 24, { wobble: 0.7, passes: 1 });
   // Face at the top, and a light that turns red when a wire is pulled tight.
   ctx.fillStyle = INK.marker;
   ctx.beginPath();
-  ctx.arc(-3, -32, 1.6, 0, Math.PI * 2);
-  ctx.arc(3, -32, 1.6, 0, Math.PI * 2);
+  ctx.arc(-3, -18.5, 1.5, 0, Math.PI * 2);
+  ctx.arc(3, -18.5, 1.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = b.taut > 0.2 ? INK.red : INK.green;
-  ctx.fillRect(-2.5, -24, 5, 5);
+  ctx.fillRect(-2, -14, 4, 4);
   // Claw: open when empty, closed when holding.
   const open = b.grab ? 1 : 4;
   ctx.strokeStyle = INK.marker;
@@ -1182,12 +1374,14 @@ let lastHud = '';
 let hudStarCount = -1;
 function updateHud() {
   const secs = Math.ceil(state.timeLeft);
-  const key = `${secs}|${state.score}`;
+  const key = `${secs}|${state.score}|${state.lives}`;
   if (key === lastHud) return;
   lastHud = key;
   hudTime.textContent = formatTime(secs);
   hudTime.classList.toggle('low', secs <= 10);
   hudScore.textContent = `${state.score} 🔌`;
+  hudLives.innerHTML = Array.from({ length: LIVES }, (_, i) => `<span class="${i < state.lives ? 'on' : 'off'}">♥</span>`).join('');
+  hudLives.setAttribute('aria-label', `${state.lives} ${state.lives === 1 ? 'life' : 'lives'} left`);
   const stars = starsFor(state.score);
   if (stars !== hudStarCount) {
     if (stars > hudStarCount && hudStarCount >= 0 && stars > 0) audio.sfx('star');
@@ -1207,8 +1401,8 @@ function showStart() {
   card.innerHTML = `
     <h1>Reconnect</h1>
     <p>Plug each loose wire into the socket that matches its colour and symbol before time runs out.</p>
-    <p class="subtle"><b>Drag</b> anywhere to move your bot. Press <b>Grab</b> to grab the wire nearest its claw, anywhere along it, and <b>Release</b> to let go. Wires are stiff and can't stretch, and they snag on crates.<br>Keyboard: arrows / WASD to move, Space to grab or release.</p>
-    <p class="subtle">Don't let your bot or a wire touch a <b style="color:#8a3fc4">space-time tear</b> or a <b>hole</b>. Clear a board for +${CLEAR_BONUS}s.</p>
+    <p class="subtle"><b>Drag</b> anywhere to move your bot. Press <b>Grab</b> to grab a plug in reach (or else the nearest bit of wire) and <b>Release</b> to let go. Wires are stiff and can't stretch, and they wrap around crates.<br>Keyboard: arrows / WASD to move, Space to grab or release.</p>
+    <p class="subtle">Don't let your bot or a wire touch a <b style="color:#8a3fc4">space-time tear</b> or a <b>hole</b>: each touch costs one of your ${LIVES} lives. Clear a board for +${CLEAR_BONUS}s.</p>
     <ul class="star-goals"></ul>
     <div class="best"></div>
     <div class="actions"><button class="paper-btn primary" type="button">Start</button></div>`;
@@ -1255,6 +1449,7 @@ function finish() {
       : c.kind === 'tear' ? (c.wire ? 'A wire hit a tear!' : 'Zapped by a tear!')
         : c.wire ? 'A wire fell in a hole!' : 'Your bot fell in a hole!';
   let note = `Board ${s.board} · ${formatTime(s.played)} played.`;
+  if (c.kind !== 'time') note = `Out of lives. ${note}`;
   if (stars < 3) note += ` Next star at ${STAR_WIRES[stars]} wires.`;
   showResults(overlay, {
     title,
