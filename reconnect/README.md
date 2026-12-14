@@ -8,8 +8,11 @@ really don't want to touch.
 
 - **Goal:** reconnect as many wires as you can before time runs out.
 - **Score:** number of wires reconnected.
-- **Lose:** your bot or a loose wire touches a hazard. You keep the wires
-  you've already reconnected.
+- **Lives:** 3. Each time your bot or a loose wire touches a hazard you lose
+  one: the claw lets go and whatever touched it goes back where it started
+  (the bot to its start spot, a wire to its starting coil). The bot blinks
+  and can't be hurt for 1.5 s. Losing the last life ends the run; you keep
+  the wires you've already reconnected.
 - **Time:** 90 s. Clearing a board adds 10 s and brings a new, busier board.
 
 | Board | Wires | Tears | Holes | Crates |
@@ -23,10 +26,10 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
 
 ### Challenges
 
-- **Awkward bot:** a tall, narrow arm (14 × 34 units) that never rotates,
+- **Awkward bot:** a short, narrow arm (14 × 18 units) that never rotates,
   with its claw at the bottom. It can only move and grab or let go. Its body
-  bumps into walls and crates, so the claw can't get right up against the top
-  wall.
+  bumps into walls and crates. (It used to be 34 units tall; it was shrunk to
+  60% so the claw can reach near the top wall and fit between hazards.)
 - **Grab:** the Grab button grabs a plug if one is within the claw's 16-unit
   reach (that's almost always what you want). Otherwise it grabs the nearest
   point of any wire. The wire Grab would take glows green.
@@ -48,6 +51,16 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
     turns the plug to point at its socket (smoothly, at up to 6 rad/s) and
     keeps it aimed there as you move. It stops turning once the plug is
     within snapping range.
+  - It usually turns the short way round. When the socket is roughly behind
+    the plug, so that both ways are a big swing (the long way at most 1 rad
+    past a half turn), it picks the way that swings the plug and the wire
+    behind the claw across fewer bits of wire within 28 units, and that
+    unwinds the curl in the last 12 segments rather than winding it tighter.
+    Once turning, it keeps going the same way. In scripted tests it picked
+    the long way in about 5% of those cases, so the plug and the wire behind
+    it crossed other wire about as rarely as the best possible choice
+    (4 times in about 105 against 3 for the best; always taking the long
+    way gave 34).
   - Each point of a held wire only moves as far as its segments force it
     to. So when you pull, a coil stays where it is and gets smaller, until
     it's too tight to bend any further. The length still in it is then
@@ -102,7 +115,8 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
 - The bot: a blue-grey upright arm with wheels on its sides, a face at the
   top and a claw at the bottom that opens and closes. A dashed ring shows its reach; it turns green and circles the point
   Grab would take. The bot shakes and its light turns red when a wire is
-  pulled tight.
+  pulled tight. It blinks while it's safe after losing a life.
+- Lives: hearts in the top bar, greyed out as they're lost.
 
 ## Tuning (top of `game.js`)
 
@@ -110,7 +124,8 @@ On busy boards a hazard or crate is left out when there's no safe spot for it.
 |---|---|
 | Stars | 1★ 8 wires · 2★ 16 wires · 3★ 24 wires |
 | Time | 90 s, +10 s per board cleared |
-| Bot | 150 units/s, reach 16 |
+| Bot | 150 units/s, reach 16, 24 units tall |
+| Lives | 3, safe for 1.5 s after each hit |
 | Wire | 8-unit segments, bend ≤ 0.6 rad (≤ 1.4 rad against a crate; up to 2.4× while strained, after 1.2 s), length 1.25 × distance + 50, snap 12 |
 | Board | 400 × 560 units |
 
@@ -119,7 +134,7 @@ closest to a plug, drags it straight at the socket, and re-grabs further
 along when it's pulled tight. It steers its body around hazards but pays no
 attention to where the trailing wire goes. That's the main skill here, so it
 mostly dies by dragging a wire through a tear. Its best runs cleared the
-first board (3 wires) in about 30 s, and typical runs got 0–2. A person who
+first board (3 wires) in about 30 s, and typical runs got 0–2 (before lives and the smaller bot). A person who
 watches the wire should do much better. The stars (8, 16 and 24 wires) were
 set from playtesting the current wire handling.
 
